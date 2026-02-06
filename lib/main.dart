@@ -1,116 +1,158 @@
-import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_timezone/flutter_timezone.dart';
-import 'package:lantern/core/common/common.dart';
-import 'package:lantern/core/desktop/desktop_window.dart';
-import 'package:lantern/core/models/feature_flags.dart';
-import 'package:lantern/core/services/injection_container.dart';
-import 'package:lantern/core/updater/updater.dart';
-import 'package:lantern/core/utils/storage_utils.dart';
-import 'package:lantern/lantern/lantern_core_service.dart';
-import 'package:lantern/lantern_app.dart';
-import 'package:sentry_flutter/sentry_flutter.dart';
-import 'package:timezone/data/latest_all.dart' as tz;
-import 'package:timezone/timezone.dart' as tz;
 
-import 'core/common/app_secrets.dart';
+const String vpnServerIp = '0.0.0.0';
+const int vpnServerPort = 0;
+const String vpnPublicKey = 'PUBLIC_KEY_PLACEHOLDER';
+const String vpnPrivateKey = 'PRIVATE_KEY_PLACEHOLDER';
 
-Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  appLogger.debug('Loading translations...');
-  await Future.microtask(Localization.loadTranslations);
-  await configureDesktopWindow();
-  try {
-    if (PlatformUtils.isMobile) {
-      /// Locking orientation to portrait only for mobile devices
-      await SystemChrome.setPreferredOrientations([
-        DeviceOrientation.portraitUp,
-        DeviceOrientation.portraitDown,
-      ]);
-    }
-    final flutterLog = await AppStorageUtils.flutterLogFile();
-    initLogger(flutterLog.path);
-    appLogger.debug('Starting app initialization...');
-    await _configureLocalTimeZone();
-    appLogger.debug('Loading app secrets...');
-    await _loadAppSecrets();
-    appLogger.debug('Injecting services...');
-    await injectServices();
-  } catch (e, st) {
-    appLogger.error("Error during app initialization", e, st);
-  }
-  final flags = await _loadFeatureFlags();
-  final sentryEnabled = flags.getBool(FeatureFlag.sentry) && kReleaseMode;
-  await sl<Updater>().init(flags: flags);
+void main() {
+  runApp(const VpnDemoApp());
+}
 
-  FutureOr<void> runner() {
-    runApp(
-      ProviderScope(
-        retry: (retryCount, error) => null,
-        child: const LanternApp(),
+enum VpnStatus {
+  disconnected('已断开'),
+  connecting('连接中'),
+  connected('已连接');
+
+  const VpnStatus(this.label);
+
+  final String label;
+}
+
+class VpnDemoApp extends StatelessWidget {
+  const VpnDemoApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'VPN Demo',
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
+        useMaterial3: true,
       ),
+      home: const VpnDemoPage(),
     );
   }
+}
 
-  if (sentryEnabled) {
-    await _setupSentry(runner: runner);
-  } else {
-    runner();
+class VpnDemoPage extends StatefulWidget {
+  const VpnDemoPage({super.key});
+
+  @override
+  State<VpnDemoPage> createState() => _VpnDemoPageState();
+}
+
+class _VpnDemoPageState extends State<VpnDemoPage> {
+  VpnStatus _status = VpnStatus.disconnected;
+  final List<String> _logs = <String>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _appendLog('Demo 初始化完成');
+    _appendLog('服务器: $vpnServerIp:$vpnServerPort');
   }
-}
 
-Future<Map<String, dynamic>> _loadFeatureFlags() async {
-  try {
-    final either = await sl<LanternCoreService>().featureFlag();
-    return either.fold((_) => <String, dynamic>{}, (s) => json.decode(s));
-  } catch (_) {
-    return <String, dynamic>{};
+  Future<void> _toggleVpn() async {
+    if (_status == VpnStatus.disconnected) {
+      await _startVpn();
+    } else {
+      await _stopVpn();
+    }
   }
-}
 
-Future<void> _setupSentry({required AppRunner runner}) async {
-  await SentryFlutter.init(
-    (options) {
-      options.tracesSampleRate = .8;
-      options.profilesSampleRate = .8;
-      options.attachThreads = true;
-      options.debug = false;
-      options.environment = kReleaseMode ? "production" : "development";
-      options.dsn = kReleaseMode ? AppSecrets.dnsConfig() : "";
-      options.enableNativeCrashHandling = true;
-      options.attachStacktrace = true;
-      options.enableAutoNativeBreadcrumbs = true;
-      options.enableNdkScopeSync = true;
-      options.dist = Platform.operatingSystem;
-    },
-    appRunner: runner,
-  );
-}
-
-Future<void> _configureLocalTimeZone() async {
-  if (kIsWeb || Platform.isLinux) {
-    return;
+  Future<void> _startVpn() async {
+    setState(() {
+      _status = VpnStatus.connecting;
+    });
+    _appendLog('开始连接 VPN...');
+    await Future<void>.delayed(const Duration(seconds: 1));
+    _appendLog('校验密钥: $vpnPublicKey');
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    setState(() {
+      _status = VpnStatus.connected;
+    });
+    _appendLog('VPN 已连接');
   }
-  tz.initializeTimeZones();
-  // if (Platform.isWindows) {
-  //   return;
-  // }
-  final timeZoneName = await FlutterTimezone.getLocalTimezone();
-  tz.setLocalLocation(tz.getLocation(timeZoneName.identifier));
-}
 
-Future<void> _loadAppSecrets() async {
-  try {
-    await dotenv.load(fileName: "app.env");
-    appLogger.debug('App secrets loaded');
-  } catch (e) {
-    appLogger.error("Error loading app secrets: $e");
+  Future<void> _stopVpn() async {
+    setState(() {
+      _status = VpnStatus.disconnected;
+    });
+    _appendLog('VPN 已断开');
+  }
+
+  void _appendLog(String message) {
+    final timestamp = TimeOfDay.now().format(context);
+    setState(() {
+      _logs.insert(0, '[$timestamp] $message');
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isConnected = _status == VpnStatus.connected;
+    final isConnecting = _status == VpnStatus.connecting;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Windows VPN Demo'),
+      ),
+      body: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              'Status: ${_status.label}',
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: 200,
+              height: 48,
+              child: ElevatedButton(
+                onPressed: isConnecting ? null : _toggleVpn,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isConnected ? Colors.redAccent : null,
+                ),
+                child: Text(isConnected ? '断开 VPN' : '连接 VPN'),
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              '连接日志',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.blueGrey.shade200),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: _logs.isEmpty
+                    ? const Center(child: Text('暂无日志'))
+                    : ListView.builder(
+                        itemCount: _logs.length,
+                        itemBuilder: (context, index) {
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Text(
+                              _logs[index],
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
